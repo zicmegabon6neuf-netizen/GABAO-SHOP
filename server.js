@@ -1,0 +1,112 @@
+const express = require("express"), path = require("path");
+const { Client, Account, Users, Databases, Storage, Query, ID, Permission, Role, InputFile } = require("node-appwrite");
+const E = process.env.APPWRITE_ENDPOINT, P = process.env.APPWRITE_PROJECT_ID, K = process.env.APPWRITE_API_KEY;
+const DB = process.env.APPWRITE_DATABASE_ID || "gabao", BK = process.env.APPWRITE_BUCKET_ID || "medias";
+const CODE = process.env.ORDERS_CODE || "", PUB = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
+if (!E || !P || !K) { console.error("Variables APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID et APPWRITE_API_KEY manquantes."); process.exit(1); }
+const admin = () => new Client().setEndpoint(E).setProject(P).setKey(K);
+const guest = () => new Client().setEndpoint(E).setProject(P);
+const users = new Users(admin()), db = new Databases(admin()), st = new Storage(admin());
+const app = express();
+app.set("trust proxy", 1);
+app.use(express.json({ limit: "28mb" }));
+const wrap = f => (q, s) => f(q, s).catch(e => { console.error(e.message); s.status(e.code >= 400 && e.code < 600 ? e.code : 500).json({ error: e.message }); });
+const hits = new Map();
+const limit = n => (q, s, next) => { const k = q.ip + q.baseUrl + q.path, t = Date.now(), a = (hits.get(k) || []).filter(x => t - x < 6e4); a.push(t); hits.set(k, a); a.length > n ? s.status(429).json({ error: "Trop de requêtes, réessayez dans une minute." }) : next(); };
+const isAdm = u => (u.labels || []).includes("admin");
+async function who(q) { const s = q.get("x-session"); if (!s) return null; try { const c = guest().setSession(s); return { u: await new Account(c).get(), c }; } catch { return null; } }
+async function needAdmin(q, s) { const w = await who(q); if (!w || !isAdm(w.u)) { s.status(403).json({ error: "Accès administrateur requis." }); return null; } return w; }
+const prof = async id => { try { return await db.getDocument(DB, "profiles", id); } catch { return null; } };
+async function touch(u) { const d = { last_seen: new Date().toISOString() }; try { await db.updateDocument(DB, "profiles", u.$id, d); } catch { try { await db.createDocument(DB, "profiles", u.$id, { approved: false, ...d }); } catch {} } }
+const all = async f => { let o = [], off = 0, r; do { r = await f(off); o.push(...r); off += 100; } while (r.length === 100); return o; };
+
+app.get("/healthz", (q, s) => s.send("ok"));
+
+app.post("/api/auth/signup", limit(10), wrap(async (q, s) => {
+  const { email, password } = q.body || {};
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email || "") || String(password || "").length < 8) return s.status(400).json({ error: "E-mail ou mot de passe invalide (8 caractères minimum)." });
+  const u = await users.create(ID.unique(), email, undefined, password, email.split("@")[0]);
+  await db.createDocument(DB, "profiles", u.$id, { approved: false, last_seen: new Date().toISOString() });
+  const se = await new Account(admin()).createEmailPasswordSession(email, password);
+  const a = new Account(guest().setSession(se.secret));
+  await a.createVerification(PUB + "/");
+  await a.deleteSession("current").catch(() => {});
+  s.json({ ok: true });
+}));
+app.post("/api/auth/login", limit(20), wrap(async (q, s) => {
+  const { email, password } = q.body || {};
+  const se = await new Account(admin()).createEmailPasswordSession(email, password);
+  const u = await users.get(se.userId);
+  if (!u.emailVerification && !isAdm(u)) return s.status(403).json({ error: "Email not confirmed", secret: se.secret });
+  s.json({ secret: se.secret });
+}));
+app.post("/api/auth/resend", limit(5), wrap(async (q, s) => {
+  const w = await who(q); if (!w) return s.status(401).json({ error: "Session invalide" });
+  await new Account(w.c).createVerification(PUB + "/"); s.json({ ok: true });
+}));
+app.post("/api/auth/verify", limit(20), wrap(async (q, s) => { await new Account(guest()).updateVerification(q.body.userId, q.body.secret); s.json({ ok: true }); }));
+app.post("/api/auth/logout", wrap(async (q, s) => { const w = await who(q); if (w) await new Account(w.c).deleteSession("current").catch(() => {}); s.json({ ok: true }); }));
+app.get("/api/me", wrap(async (q, s) => {
+  const w = await who(q); if (!w) return s.status(401).json({ error: "Non connecté" });
+  const p = await prof(w.u.$id);
+  s.json({ id: w.u.$id, email: w.u.email, name: w.u.name, verified: w.u.emailVerification, approved: !!(p && p.approved) || isAdm(w.u), admin: isAdm(w.u) });
+}));
+
+app.use("/api/rpc", limit(120));
+app.post("/api/rpc/:fn", wrap(async (q, s) => {
+  const fn = q.params.fn, b = q.body || {};
+  if (fn === "gs_envoyer") {
+    const o = b.p; if (!o || !o.id) return s.status(400).json({ error: "Commande invalide" });
+    const data = JSON.stringify(o); if (data.length > 45000) return s.status(413).json({ error: "Commande trop volumineuse" });
+    const id = String(o.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 36) || ID.unique();
+    try { await db.createDocument(DB, "orders", id, { data }); } catch (e) { if (e.code !== 409) throw e; }
+    return s.json(null);
+  }
+  if (fn === "gs_lire") {
+    if (!CODE || b.code !== CODE) return s.status(403).json({ error: "Code incorrect" });
+    const r = await db.listDocuments(DB, "orders", [Query.orderDesc("$createdAt"), Query.limit(100)]);
+    return s.json(r.documents.map(d => JSON.parse(d.data)));
+  }
+  const w = await who(q);
+  if (fn === "touch") { if (w) await touch(w.u); return s.json(null); }
+  if (fn === "is_admin") return s.json(!!(w && isAdm(w.u)));
+  if (!w || !isAdm(w.u)) return s.status(403).json({ error: "Accès administrateur requis." });
+  if (fn === "clients") {
+    const us = await all(async off => (await users.list([Query.limit(100), Query.offset(off)])).users);
+    const ps = await all(async off => (await db.listDocuments(DB, "profiles", [Query.limit(100), Query.offset(off)])).documents);
+    const pm = new Map(ps.map(p => [p.$id, p]));
+    return s.json(us.filter(u => !isAdm(u)).map(u => { const p = pm.get(u.$id); return { id: u.$id, email: u.email, verified: u.emailVerification, approved: !!(p && p.approved), last_seen: (p && p.last_seen) || u.registration }; }));
+  }
+  if (fn === "approve") { await db.updateDocument(DB, "profiles", b.uid, { approved: true }); return s.json(null); }
+  if (fn === "delete_client") {
+    const t = await users.get(b.uid); if (isAdm(t)) return s.status(400).json({ error: "Impossible de supprimer un administrateur." });
+    await users.delete(b.uid); await db.deleteDocument(DB, "profiles", b.uid).catch(() => {}); return s.json(null);
+  }
+  s.status(404).json({ error: "Inconnu" });
+}));
+
+app.get("/api/site", wrap(async (q, s) => {
+  try { const f = await st.getFileDownload(BK, "site-json"); s.set("Cache-Control", "no-store").type("json").send(Buffer.from(f)); }
+  catch (e) { if (e.code === 404) return s.json(null); throw e; }
+}));
+app.put("/api/site", wrap(async (q, s) => {
+  if (!await needAdmin(q, s)) return;
+  const buf = Buffer.from(JSON.stringify(q.body));
+  await st.deleteFile(BK, "site-json").catch(() => {});
+  await st.createFile(BK, "site-json", InputFile.fromBuffer(buf, "site.json"));
+  s.json({ ok: true });
+}));
+app.post("/api/upload", express.raw({ type: () => true, limit: "25mb" }), wrap(async (q, s) => {
+  if (!await needAdmin(q, s)) return;
+  const n = String(q.query.n || "f").replace(/[^\w.-]/g, "_"), id = ID.unique();
+  await st.createFile(BK, id, InputFile.fromBuffer(q.body, n));
+  s.json({ url: `${E}/storage/buckets/${BK}/files/${id}/view?project=${P}` });
+}));
+
+app.get("/", (q, s) => s.sendFile(path.join(__dirname, "index.html")));
+app.use((q, s) => s.status(404).send("Page introuvable"));
+
+require("./setup")({ db, st, users }, DB, BK)
+  .then(() => console.log("Appwrite prêt"))
+  .catch(e => console.error("Configuration Appwrite :", e.message))
+  .finally(() => app.listen(process.env.PORT || 3000, () => console.log("GABAO SHOP en ligne")));
