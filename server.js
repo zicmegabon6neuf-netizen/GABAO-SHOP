@@ -1,9 +1,10 @@
 const express = require("express"), path = require("path");
 const { Client, Account, Users, Databases, Storage, Query, ID, Permission, Role, InputFile } = require("node-appwrite");
-const E = process.env.APPWRITE_ENDPOINT, P = process.env.APPWRITE_PROJECT_ID, K = process.env.APPWRITE_API_KEY;
-const DB = process.env.APPWRITE_DATABASE_ID || "gabao", BK = process.env.APPWRITE_BUCKET_ID || "medias";
+const E = process.env.APPWRITE_ENDPOINT || "https://fra.cloud.appwrite.io/v1", P = process.env.APPWRITE_PROJECT_ID || "6b22f3fe0002cc5b9db5", K = process.env.APPWRITE_API_KEY;
+const DB = process.env.APPWRITE_DATABASE_ID || "6b23035e001b5fb2dce3", BK = process.env.APPWRITE_BUCKET_ID || "6b2306a600230c309597";
+const CO = process.env.APPWRITE_ORDERS_ID || "6b2303f800243b2b2ad2", CP = process.env.APPWRITE_PROFILES_ID || "6b2303cb002e10c122b2";
 const CODE = process.env.ORDERS_CODE || "", PUB = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
-if (!E || !P || !K) { console.error("Variables APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID et APPWRITE_API_KEY manquantes."); process.exit(1); }
+if (!K) { console.error("Variable APPWRITE_API_KEY manquante."); process.exit(1); }
 const admin = () => new Client().setEndpoint(E).setProject(P).setKey(K);
 const guest = () => new Client().setEndpoint(E).setProject(P);
 const users = new Users(admin()), db = new Databases(admin()), st = new Storage(admin());
@@ -16,8 +17,8 @@ const limit = n => (q, s, next) => { const k = q.ip + q.baseUrl + q.path, t = Da
 const isAdm = u => (u.labels || []).includes("admin");
 async function who(q) { const s = q.get("x-session"); if (!s) return null; try { const c = guest().setSession(s); return { u: await new Account(c).get(), c }; } catch { return null; } }
 async function needAdmin(q, s) { const w = await who(q); if (!w || !isAdm(w.u)) { s.status(403).json({ error: "Accès administrateur requis." }); return null; } return w; }
-const prof = async id => { try { return await db.getDocument(DB, "profiles", id); } catch { return null; } };
-async function touch(u) { const d = { last_seen: new Date().toISOString() }; try { await db.updateDocument(DB, "profiles", u.$id, d); } catch { try { await db.createDocument(DB, "profiles", u.$id, { approved: false, ...d }); } catch {} } }
+const prof = async id => { try { return await db.getDocument(DB, CP, id); } catch { return null; } };
+async function touch(u) { const d = { last_seen: new Date().toISOString() }; try { await db.updateDocument(DB, CP, u.$id, d); } catch { try { await db.createDocument(DB, CP, u.$id, { approved: false, ...d }); } catch {} } }
 const all = async f => { let o = [], off = 0, r; do { r = await f(off); o.push(...r); off += 100; } while (r.length === 100); return o; };
 
 app.get("/healthz", (q, s) => s.send("ok"));
@@ -26,7 +27,7 @@ app.post("/api/auth/signup", limit(10), wrap(async (q, s) => {
   const { email, password } = q.body || {};
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email || "") || String(password || "").length < 8) return s.status(400).json({ error: "E-mail ou mot de passe invalide (8 caractères minimum)." });
   const u = await users.create(ID.unique(), email, undefined, password, email.split("@")[0]);
-  await db.createDocument(DB, "profiles", u.$id, { approved: false, last_seen: new Date().toISOString() });
+  await db.createDocument(DB, CP, u.$id, { approved: false, last_seen: new Date().toISOString() });
   const se = await new Account(admin()).createEmailPasswordSession(email, password);
   const a = new Account(guest().setSession(se.secret));
   await a.createVerification(PUB + "/");
@@ -59,12 +60,12 @@ app.post("/api/rpc/:fn", wrap(async (q, s) => {
     const o = b.p; if (!o || !o.id) return s.status(400).json({ error: "Commande invalide" });
     const data = JSON.stringify(o); if (data.length > 45000) return s.status(413).json({ error: "Commande trop volumineuse" });
     const id = String(o.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 36) || ID.unique();
-    try { await db.createDocument(DB, "orders", id, { data }); } catch (e) { if (e.code !== 409) throw e; }
+    try { await db.createDocument(DB, CO, id, { data }); } catch (e) { if (e.code !== 409) throw e; }
     return s.json(null);
   }
   if (fn === "gs_lire") {
     if (!CODE || b.code !== CODE) return s.status(403).json({ error: "Code incorrect" });
-    const r = await db.listDocuments(DB, "orders", [Query.orderDesc("$createdAt"), Query.limit(100)]);
+    const r = await db.listDocuments(DB, CO, [Query.orderDesc("$createdAt"), Query.limit(100)]);
     return s.json(r.documents.map(d => JSON.parse(d.data)));
   }
   const w = await who(q);
@@ -73,14 +74,14 @@ app.post("/api/rpc/:fn", wrap(async (q, s) => {
   if (!w || !isAdm(w.u)) return s.status(403).json({ error: "Accès administrateur requis." });
   if (fn === "clients") {
     const us = await all(async off => (await users.list([Query.limit(100), Query.offset(off)])).users);
-    const ps = await all(async off => (await db.listDocuments(DB, "profiles", [Query.limit(100), Query.offset(off)])).documents);
+    const ps = await all(async off => (await db.listDocuments(DB, CP, [Query.limit(100), Query.offset(off)])).documents);
     const pm = new Map(ps.map(p => [p.$id, p]));
     return s.json(us.filter(u => !isAdm(u)).map(u => { const p = pm.get(u.$id); return { id: u.$id, email: u.email, verified: u.emailVerification, approved: !!(p && p.approved), last_seen: (p && p.last_seen) || u.registration }; }));
   }
-  if (fn === "approve") { await db.updateDocument(DB, "profiles", b.uid, { approved: true }); return s.json(null); }
+  if (fn === "approve") { await db.updateDocument(DB, CP, b.uid, { approved: true }); return s.json(null); }
   if (fn === "delete_client") {
     const t = await users.get(b.uid); if (isAdm(t)) return s.status(400).json({ error: "Impossible de supprimer un administrateur." });
-    await users.delete(b.uid); await db.deleteDocument(DB, "profiles", b.uid).catch(() => {}); return s.json(null);
+    await users.delete(b.uid); await db.deleteDocument(DB, CP, b.uid).catch(() => {}); return s.json(null);
   }
   s.status(404).json({ error: "Inconnu" });
 }));
@@ -106,7 +107,7 @@ app.post("/api/upload", express.raw({ type: () => true, limit: "25mb" }), wrap(a
 app.get("/", (q, s) => s.sendFile(path.join(__dirname, "index.html")));
 app.use((q, s) => s.status(404).send("Page introuvable"));
 
-require("./setup")({ db, st, users }, DB, BK)
+require("./setup")({ db, st, users }, DB, BK, CO, CP)
   .then(() => console.log("Appwrite prêt"))
   .catch(e => console.error("Configuration Appwrite :", e.message))
   .finally(() => app.listen(process.env.PORT || 3000, () => console.log("GABAO SHOP en ligne")));
