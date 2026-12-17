@@ -21,6 +21,21 @@ const prof = async id => { try { return await db.getDocument(DB, CP, id); } catc
 async function touch(u) { const d = { last_seen: new Date().toISOString() }; try { await db.updateDocument(DB, CP, u.$id, d); } catch { try { await db.createDocument(DB, CP, u.$id, { approved: false, ...d }); } catch {} } }
 const all = async f => { let o = [], off = 0, r; do { r = await f(off); o.push(...r); off += 100; } while (r.length === 100); return o; };
 
+app.get("/api/diag", limit(10), async (q, s) => {
+  if (!CODE || q.query.code !== CODE) return s.status(403).json({ error: "Ajoutez ?code=VOTRE_ORDERS_CODE à l'adresse." });
+  const r = {}, t = async (k, f) => { try { r[k] = await f(); } catch (e) { r[k] = "ERREUR: " + e.message; } };
+  const cols = c => (c.attributes || c.columns || []).map(a => `${a.key} | ${a.type} | taille ${a.size || "-"} | ${a.required ? "obligatoire" : "facultatif"} | ${a.status}`);
+  await t("1_base", async () => (await db.get(DB)).name);
+  await t("2_table_commandes", async () => cols(await db.getCollection(DB, CO)));
+  await t("3_table_clients", async () => cols(await db.getCollection(DB, CP)));
+  await t("4_bucket", async () => { const b = await st.getBucket(BK); return { extensions: b.allowedFileExtensions, taille_max: b.maximumFileSize, permissions: b.$permissions }; });
+  await t("5_test_ecriture_commande", async () => { await db.createDocument(DB, CO, "diagtest", { data: "{}" }); await db.deleteDocument(DB, CO, "diagtest"); return "OK"; });
+  await t("6_admins", async () => (await users.list([Query.limit(100)])).users.filter(isAdm).length + " compte(s) admin");
+  await t("7_site_publie", async () => "oui, " + Buffer.from(await st.getFileDownload(BK, "site-json")).length + " octets");
+  r["8_code_commandes_defini"] = !!CODE; r["9_public_url"] = PUB || "VIDE";
+  s.json(r);
+});
+
 app.get("/healthz", (q, s) => s.send("ok"));
 
 app.post("/api/auth/signup", limit(10), wrap(async (q, s) => {
