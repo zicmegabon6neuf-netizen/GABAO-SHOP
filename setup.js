@@ -1,7 +1,7 @@
 // Création automatique (et idempotente) de la base, des collections, du bucket et du compte admin.
 const { Query, ID, Permission, Role } = require("node-appwrite");
 module.exports = async ({ db, st, users }, DB, BK, CO, CP) => {
-  const ok = async f => { try { return await f(); } catch (e) { if (e.code !== 409) throw e; } };
+  const ok = async f => { try { return await f(); } catch (e) { if (e.code !== 409) console.warn("setup :", e.message); } };
   await ok(() => db.create(DB, "GABAO SHOP"));
   await ok(() => db.createCollection(DB, CO, "orders", [], false));
   await ok(() => db.createStringAttribute(DB, CO, "data", 50000, true));
