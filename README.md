@@ -1,24 +1,33 @@
 # GABAO SHOP
 
-Boutique en ligne pour le Gabon. Tout le monde peut commander (sans compte) ; l'administrateur se connecte avec son **e-mail + mot de passe** et reçoit les commandes dans son tableau de bord.
+Boutique simple pour le Gabon : les clients choisissent leurs articles, et la **commande arrive sur ton WhatsApp** (062 09 88 89). Paiement **uniquement à la livraison**, aucun compte client.
 
-## Variables à définir sur Render (Environment)
+## Fichiers à mettre sur GitHub (remplace les anciens)
+
+`index.html`, `server.js`, `package.json`, `render.yaml`, `README.md`
+**Supprime `setup.js`** : il ne sert plus.
+
+## Variables sur Render (Environment)
 
 | Variable | Rôle |
 |---|---|
-| `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID`, `APPWRITE_API_KEY` | Connexion à Appwrite (clé API avec droits Users, Databases, Storage) |
-| `ADMIN_EMAIL` | **Votre e-mail administrateur** (créé automatiquement au démarrage) |
-| `ADMIN_PASSWORD` | **Votre mot de passe administrateur** (8 caractères minimum) |
-| `PUBLIC_URL` | Adresse du site, ex. `https://gabao-shop.onrender.com` |
-| `ORDERS_CODE` | Facultatif : uniquement pour la page de diagnostic `/api/diag?code=...` |
-| `ADMIN_FORCE_RESET` | Facultatif : mettre `1` pour réinitialiser le mot de passe admin avec `ADMIN_PASSWORD` au prochain démarrage (mot de passe oublié) |
+| `APPWRITE_API_KEY` | Clé API Appwrite (droit **Storage** suffit) |
+| `APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID` | Déjà configurées, ne change rien |
+| `ADMIN_PASSWORD` | **Ton mot de passe admin** (6 caractères minimum) |
+
+Tu peux supprimer les anciennes variables `ADMIN_EMAIL`, `ORDERS_CODE`, `PUBLIC_URL`, `ADMIN_FORCE_RESET` : elles ne sont plus utilisées.
+Pour changer le mot de passe : modifie `ADMIN_PASSWORD` sur Render, puis redéploie.
 
 ## Utilisation
 
-1. Ouvrez le site, touchez la roue ⚙ en haut à droite.
-2. Connectez-vous avec `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
-3. **Commandes** : chaque commande d'un client arrive automatiquement (vérification toutes les 10 s), avec une pastille rouge sur la roue ⚙, une alerte et, si vous les avez activées, une notification du navigateur.
-4. Changez l'état de la commande, archivez, exportez en CSV. Le client suit son colis dans « Suivre mon colis ».
-5. Le mot de passe se change dans **Contact et paiement**. Le bouton **Déconnexion** est en haut de l'espace admin.
+1. Ouvre le site, descends tout en bas et touche **Admin** (ou ajoute `#admin` à l'adresse).
+2. Entre ton mot de passe.
+3. **Produits** : ajoute, modifie, supprime, ou coche « Épuisé » pour masquer un article.
+4. **Affiches** : ajoute jusqu'à 6 images, GIF ou vidéos, choisis l'article ouvert au clic.
+5. **Réglages** : nom, slogan, numéro WhatsApp, frais de livraison.
 
-Les commandes sont enregistrées sur le serveur (Appwrite) : vous les retrouvez depuis n'importe quel téléphone ou ordinateur.
+Chaque changement est enregistré tout de suite sur le serveur : il n'y a pas de bouton « Publier ». Les autres appareils se mettent à jour à l'ouverture du site, au retour sur l'onglet, et toutes les 45 secondes.
+
+## Astuce
+
+Sur l'offre gratuite de Render, le site s'endort après 15 min sans visite et met environ une minute à se réveiller. Pour l'éviter, crée un moniteur gratuit sur uptimerobot.com qui visite `https://TON-SITE.onrender.com/healthz` toutes les 5 minutes.
