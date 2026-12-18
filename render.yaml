@@ -13,13 +13,5 @@ services:
         sync: false
       - key: APPWRITE_API_KEY
         sync: false
-      - key: ORDERS_CODE
-        sync: false
-      - key: ADMIN_EMAIL
-        sync: false
       - key: ADMIN_PASSWORD
-        sync: false
-      - key: PUBLIC_URL
-        sync: false
-      - key: ADMIN_FORCE_RESET
         sync: false
