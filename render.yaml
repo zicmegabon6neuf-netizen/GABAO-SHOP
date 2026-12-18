@@ -21,3 +21,5 @@ services:
         sync: false
       - key: PUBLIC_URL
         sync: false
+      - key: ADMIN_FORCE_RESET
+        sync: false

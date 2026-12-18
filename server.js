@@ -56,6 +56,15 @@ async function heal() {
 
 app.get("/healthz", (q, s) => s.send("ok"));
 
+
+app.get("/api/track", limit(30), wrap(async (q, s) => {
+  let id = OID(String(q.query.q || "").trim().toUpperCase());
+  if (id.startsWith("GAB-")) id = "GS-" + id.slice(4);
+  if (!id) return s.status(400).json({ error: "Numéro manquant" });
+  const d = await db.getDocument(DB, CO, id), o = JSON.parse(d.data);
+  s.json({ id: d.$id, status: o.status, tracking: o.tracking || "" });
+}));
+
 app.post("/api/auth/signup", limit(40), wrap(async (q, s) => {
   const { email, password } = q.body || {};
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email || "") || String(password || "").length < 8) return s.status(400).json({ error: "E-mail ou mot de passe invalide (8 caractères minimum)." });
@@ -86,14 +95,38 @@ app.get("/api/me", wrap(async (q, s) => {
   s.json({ id: w.u.$id, email: w.u.email, name: w.u.name, verified: w.u.emailVerification, approved: !!(p && p.approved) || isAdm(w.u), admin: isAdm(w.u) });
 }));
 
+
+const STATUTS = ["Commande reçue", "Paiement à vérifier", "Paiement confirmé", "Colis en préparation", "Colis expédié", "En cours de livraison", "Livré", "Annulée"];
+const PAIEMENTS = ["Airtel Money", "Moov Money", "Paiement à la livraison"];
+const OID = v => String(v || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 36);
+const clean = (v, n) => String(v == null ? "" : v).replace(/[\u0000-\u001f]/g, " ").trim().slice(0, n);
+const maintenant = () => new Date().toLocaleString("fr-FR", { timeZone: "Africa/Libreville" });
+function cleanOrder(o) {
+  if (!o || typeof o !== "object") return null;
+  const id = OID(o.id) || ID.unique();
+  const items = (Array.isArray(o.items) ? o.items : []).slice(0, 60).map(i => ({
+    name: clean(i && i.name, 200), qty: Math.min(999, Math.max(1, parseInt(i && i.qty) || 1)), unit: Math.max(0, Number(i && i.unit) || 0)
+  })).filter(i => i.name);
+  const name = clean(o.name, 120), phone = clean(o.phone, 40), address = clean(o.address, 300);
+  if (!name || !phone || !address || !items.length) return null;
+  return {
+    id, date: maintenant(), name, phone, address,
+    method: PAIEMENTS.includes(o.method) ? o.method : clean(o.method, 40),
+    items, total: Math.max(0, Number(o.total) || 0),
+    status: "Commande reçue", tracking: "", email: clean(o.email, 120), archived: false
+  };
+}
+const par = async (list, f) => { for (let i = 0; i < list.length; i += 10) await Promise.all(list.slice(i, i + 10).map(f)); };
+const ignore404 = e => { if (e.code !== 404) throw e; };
+
 app.use("/api/rpc", limit(240));
 app.post("/api/rpc/:fn", wrap(async (q, s) => {
   const fn = q.params.fn, b = q.body || {};
   if (fn === "gs_envoyer") {
-    const o = b.p; if (!o || !o.id) return s.status(400).json({ error: "Commande invalide" });
+    const o = cleanOrder(b.p);
+    if (!o) return s.status(400).json({ error: "Commande invalide : nom, téléphone, adresse et articles obligatoires." });
     const data = JSON.stringify(o); if (data.length > 45000) return s.status(413).json({ error: "Commande trop volumineuse" });
-    const id = String(o.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 36) || ID.unique();
-    try { await db.createDocument(DB, CO, id, { data }); } catch (e) { if (e.code !== 409) throw e; }
+    try { await db.createDocument(DB, CO, o.id, { data }); } catch (e) { if (e.code !== 409) throw e; }
     return s.json(null);
   }
   if (fn === "gs_lire") {
@@ -105,6 +138,33 @@ app.post("/api/rpc/:fn", wrap(async (q, s) => {
   if (fn === "touch") { if (w) await touch(w.u); return s.json(null); }
   if (fn === "is_admin") return s.json(!!(w && isAdm(w.u)));
   if (!w || !isAdm(w.u)) return s.status(403).json({ error: "Accès administrateur requis." });
+  if (fn === "orders_stamp") {
+    const r = await db.listDocuments(DB, CO, [Query.orderDesc("$updatedAt"), Query.limit(1)]), d = r.documents[0];
+    return s.json(r.total + "|" + (d ? d.$id + "|" + d.$updatedAt : ""));
+  }
+  if (fn === "orders_list") {
+    const ds = await all(async off => (await db.listDocuments(DB, CO, [Query.orderDesc("$createdAt"), Query.limit(100), Query.offset(off)])).documents);
+    return s.json(ds.map(d => { try { return { ...JSON.parse(d.data), id: d.$id, _at: d.$createdAt }; } catch { return null; } }).filter(Boolean));
+  }
+  if (fn === "order_update") {
+    const ids = (Array.isArray(b.ids) ? b.ids : [b.id]).map(OID).filter(Boolean).slice(0, 300), p = b.patch || {}, up = {};
+    if (p.status !== undefined) { if (!STATUTS.includes(p.status)) return s.status(400).json({ error: "État inconnu" }); up.status = p.status; }
+    if (p.tracking !== undefined) up.tracking = clean(p.tracking, 60);
+    if (p.archived !== undefined) { up.archived = !!p.archived; up.archivedAt = p.archived ? maintenant() : ""; }
+    await par(ids, async id => {
+      try { const d = await db.getDocument(DB, CO, id); await db.updateDocument(DB, CO, id, { data: JSON.stringify({ ...JSON.parse(d.data), ...up }) }); } catch (e) { ignore404(e); }
+    });
+    return s.json(null);
+  }
+  if (fn === "orders_delete") {
+    const ids = (Array.isArray(b.ids) ? b.ids : []).map(OID).filter(Boolean).slice(0, 300);
+    await par(ids, id => db.deleteDocument(DB, CO, id).catch(ignore404));
+    return s.json(null);
+  }
+  if (fn === "set_password") {
+    const pw = String(b.password || ""); if (pw.length < 8) return s.status(400).json({ error: "8 caractères minimum." });
+    await users.updatePassword(w.u.$id, pw); return s.json(null);
+  }
   if (fn === "clients") {
     const us = await all(async off => (await users.list([Query.limit(100), Query.offset(off)])).users);
     const ps = await all(async off => (await db.listDocuments(DB, CP, [Query.limit(100), Query.offset(off)])).documents);

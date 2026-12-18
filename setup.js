@@ -14,7 +14,7 @@ module.exports = async ({ db, st, users }, DB, BK, CO, CP) => {
   if (em && pw) {
     let u = (await users.list([Query.equal("email", [em])])).users[0];
     if (!u) u = await users.create(ID.unique(), em, undefined, pw, "Admin");
-    else await users.updatePassword(u.$id, pw);
+    else if (process.env.ADMIN_FORCE_RESET === "1") await users.updatePassword(u.$id, pw);
     await users.updateLabels(u.$id, ["admin"]);
     await users.updateEmailVerification(u.$id, true);
   }

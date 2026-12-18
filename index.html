@@ -381,7 +381,7 @@ main{padding:8px}.ban{aspect-ratio:16/9}.ban>img{object-position:35% center}
 
 <div class="overlay" id="cartModal"><div class="modal"><div class="mhead"><h2>Votre panier</h2><button class="x" onclick="hide('cartModal')">×</button></div><div id="cartBody"></div></div></div>
 <div class="overlay" id="checkoutModal"><div class="modal"><div class="mhead"><div style="display:flex;gap:10px;align-items:center"><button type="button" class="secondary" onclick="hide('checkoutModal');openCart()">← Panier</button><h2>Finaliser ma commande</h2></div><button class="x" onclick="hide('checkoutModal')">×</button></div><div id="checkoutBody"></div></div></div>
-<div class="overlay" id="adminModal"><div class="modal wide"><div class="mhead"><h2>Administration GABAO SHOP</h2><button class="x" onclick="hide('adminModal')">×</button></div><div id="adminBody"></div></div></div>
+<div class="overlay" id="adminModal"><div class="modal wide"><div class="mhead"><h2>Administration GABAO SHOP</h2><button type="button" class="gsABack" id="gsOut" hidden onclick="adminLogout()">Déconnexion</button><button class="x" onclick="hide('adminModal')">×</button></div><div id="adminBody"></div></div></div>
 <script>
 const starter=[
 {id:1,name:"Écouteurs Bluetooth sans fil",cat:"Électronique",price:8500,old:12000,emoji:"🎧",tag:"-29%"},
@@ -408,7 +408,9 @@ function safe(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;"
 function cfg(){return get("gs_cfg",{shipping:1500})}
 function ship(){let s=cfg().shipping;return(s===""||s==null)?0:Math.max(0,Number(s)||0)}
 function shipTxt(){return ship()>0?money(ship()):"Gratuite"}
-function orders(){return get("gs_orders",[])}
+const SRV={all:[],stamp:"",init:false};
+const orders=()=>SRV.all.filter(o=>!o.archived);
+const archives=()=>SRV.all.filter(o=>o.archived);
 function gsBadge(p){const j=new Date().toLocaleDateString("fr-CA");if(p.badge==="none"||(p.deb&&j<p.deb)||(p.fin&&j>p.fin))return "";if(p.badge)return p.badge;return p.old>p.price?"-"+Math.round((1-p.price/p.old)*100)+"%":(p.tag||"Nouveau")}
 function render(){
  const q=document.getElementById("q").value.toLowerCase();
@@ -442,7 +444,7 @@ const CMD_KEY="web";   // clé « anon public » ou « publishable » (jamais la
 async function cmdRpc(fn,args){
  const h={"Content-Type":"application/json",apikey:CMD_KEY};if(CMD_KEY.startsWith("eyJ"))h.Authorization="Bearer "+CMD_KEY;
  const r=await fetch(CMD_URL.replace(/\/+$/,"")+"/api/rpc/"+fn,{method:"POST",keepalive:true,headers:h,body:JSON.stringify(args)});
- if(!r.ok)throw new Error(await r.text());
+  if(!r.ok){const e=new Error(await r.text());e.status=r.status;throw e}
  const t=await r.text();return t?JSON.parse(t):null;
 }
 function cmdEtat(ok,msg){
@@ -467,7 +469,8 @@ async function cmdVider(){
    cmdEtat(true);
   }
  }catch(e){
-  cmdEtat(false,e.message);
+   if(e.status===400||e.status===413){put("gs_envoi",get("gs_envoi",[]).slice(1))}
+   cmdEtat(false,e.message);
  }finally{
   cmdOccupe=false;
  }
@@ -480,18 +483,50 @@ function envoyerAdmin(order){
 }
 window.addEventListener("online",cmdVider);setTimeout(cmdVider,1500);setInterval(()=>{if(get("gs_envoi",[]).length)cmdVider()},15000);
 let cmdMsg="";
-async function cmdRecevoir(){
- const code=localStorage.getItem("gs_code");if(!code||!CMD_URL||!CMD_KEY)return;
- try{
-  const l=await cmdRpc("gs_lire",{code})||[],vus=new Set(get("gs_vus",[])),os=orders();let n=0;
-  for(const o of l){if(!o||!o.id||vus.has(o.id))continue;vus.add(o.id);if(!os.some(x=>x.id===o.id)){os.push(o);n++}}
-  put("gs_orders",os);put("gs_vus",[...vus]);cmdMsg="✅ Connecté : les nouvelles commandes arrivent ici automatiquement.";
-  if(n){gsToast("🛒 "+n+" nouvelle(s) commande(s)");if(adminTab==="orders")adminDashboard()}
- }catch(e){cmdMsg="⚠️ Connexion impossible. Vérifiez le code, les clés Appwrite et internet."}
- const m=document.getElementById("cmdMsg");if(m)m.textContent=cmdMsg;
+let ADM=false;
+async function adminInit(){const {data}=await sb.rpc("is_admin");ADM=!!data;return ADM}
+function pastille(){const a=document.querySelector(".nb .adm");if(!a)return;const n=ADM?orders().filter(o=>o.status==="Commande reçue").length:0;if(n)a.dataset.n=n;else delete a.dataset.n}
+function adminOuvert(){return document.getElementById("adminModal").style.display==="flex"&&!!document.querySelector("#adminBody .tabs")}
+function rafraichirAdmin(){
+  if(!adminOuvert()){pastille();return}
+  if(adminTab==="orders")adminOrders();else if(adminTab==="archive")adminArchives();else if(adminTab==="home")adminDashboard();
+  pastille()}
+async function chargerCommandes(auto,force){
+  if(!ADM)return;
+  try{
+   const st=await sb.rpc("orders_stamp");
+   if(st.error)throw st.error;
+   if(!force&&st.data===SRV.stamp)return;
+   const r=await sb.rpc("orders_list");
+   if(r.error)throw r.error;
+   const l=(r.data||[]).slice().sort((a,b)=>String(a._at).localeCompare(String(b._at))),vus=new Set(SRV.all.map(o=>o.id));
+   const nouv=SRV.init?l.filter(o=>!vus.has(o.id)&&!o.archived):[];
+   SRV.all=l;SRV.stamp=st.data;SRV.init=true;
+   cmdMsg="🟢 Connecté : les nouvelles commandes arrivent ici automatiquement ("+new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"})+").";
+   if(nouv.length){
+    gsToast("🛒 "+nouv.length+" nouvelle(s) commande(s)");
+    try{if("Notification" in window&&Notification.permission==="granted")new Notification("Nouvelle commande GABAO SHOP",{body:nouv[0].id+" · "+nouv[0].name+" · "+money(nouv[0].total)})}catch(e){}
+    try{navigator.vibrate&&navigator.vibrate(200)}catch(e){}
+   }
+   rafraichirAdmin();
+  }catch(e){
+   const m=String((e&&e.message)||e);
+   if(/administrateur|403/i.test(m)){ADM=false;SRV.all=[];SRV.stamp="";SRV.init=false;pastille();if(adminOuvert()||document.getElementById("adminModal").style.display==="flex")adminLogin();return}
+   cmdMsg="⚠️ Connexion au serveur impossible, nouvelle tentative automatique…";
+   const el=document.getElementById("cmdMsg");if(el)el.textContent=cmdMsg;
+  }
+  if(!auto&&document.getElementById("cmdMsg"))document.getElementById("cmdMsg").textContent=cmdMsg;
 }
-function cmdCode(){const v=document.getElementById("cmdCodeIn").value.trim();if(!v)return;localStorage.setItem("gs_code",v);cmdRecevoir()}
-setInterval(()=>{if(document.getElementById("adminModal").style.display==="flex"&&document.querySelector("#adminBody .tabs"))cmdRecevoir()},10000);
+async function patchOrders(ids,patch){
+  ids.forEach(id=>{const o=SRV.all.find(x=>x.id===id);if(o)Object.assign(o,patch)});
+  const {error}=await sb.rpc("order_update",{ids,patch});
+  if(error){gsToast("⚠️ "+error.message);await chargerCommandes(true,true);return false}
+  SRV.stamp="";return true}
+async function removeOrders(ids){
+  const {error}=await sb.rpc("orders_delete",{ids});
+  if(error){gsToast("⚠️ "+error.message);return false}
+  SRV.all=SRV.all.filter(o=>!ids.includes(o.id));SRV.stamp="";return true}
+setInterval(()=>{if(ADM)chargerCommandes(true)},10000);
 function ussdNum(m){const c=cfg();return String((m==="Airtel Money"?c.airtelUssd:c.moovUssd)||"062098889").replace(/\D/g,"")||"062098889"}
 function ussdCode(m,total){const t=Math.round(total),n=ussdNum(m);return m==="Airtel Money"?"*150*2*1*"+n+"*"+t+"#":m==="Moov Money"?"*555*2*"+n+"*"+t+"#":""}
 function ussdBloc(m,total){const code=ussdCode(m,total);return code?`<div class="notice">Code ${m} :<br><b style="font-size:1.1em;word-break:break-all">${code}</b><br>Votre code secret se saisit uniquement sur votre téléphone, à la demande de l’opérateur.</div><button type="button" class="primary" onclick="payUSSD('${code}')">📞 Copier et composer le code</button>`:""}
@@ -507,7 +542,7 @@ function submitOrder(){
  let name=document.getElementById("buyerName").value.trim(),phone=document.getElementById("buyerPhone").value.trim(),address=document.getElementById("buyerAddress").value.trim(),method=document.getElementById("payMethod").value;
  if(!name||!phone||!address){alert("Veuillez remplir le nom, le téléphone et l'adresse.");return}
  let c=cfg(),items=products.filter(p=>cart[p.id]).map(p=>({name:p.name,qty:cart[p.id],unit:p.price})),order={id:"GS-"+Date.now().toString().slice(-8)+Math.random().toString(36).slice(2,5).toUpperCase(),date:new Date().toLocaleString("fr-FR"),name,phone,address,method,items,total:subtotal()+ship(),status:"Commande reçue",tracking:"",email:(window.GS_EMAIL||"")||""};
- let all=orders();all.push(order);put("gs_orders",all);try{if("Notification" in window&&Notification.permission==="granted")new Notification("Nouvelle commande GABAO SHOP",{body:order.id+" · "+name+" · "+money(order.total)});}catch(e){}
+ 
  let recap=`Commande ${order.id}\nClient : ${name}\nTéléphone : ${phone}\nAdresse : ${address}\nPaiement : ${method}\nArticles : ${items.map(i=>i.name+" x"+i.qty).join(", ")}\nTotal : ${money(order.total)}`;
  document.getElementById("checkoutBody").innerHTML=`<div class="success"><b>Commande enregistrée !</b><br>Référence : ${order.id}</div><div id="envoiEtat"><div class="notice">Envoi de la commande à la boutique…</div></div><div class="notice" style="white-space:pre-wrap">${safe(recap)}</div>${ussdCode(method,order.total)?`<p class="small" style="text-align:center">Si le téléphone ne s’est pas ouvert, composez :<br><b style="word-break:break-all"><a target="_top" href="tel:${ussdCode(method,order.total).replace(/#/g,"%23")}">${ussdCode(method,order.total)}</a></b></p>`:""}<button class="secondary" style="width:100%;margin-top:8px" onclick="finishOrder()">Terminer</button>`;
  envoyerAdmin(order);
@@ -528,29 +563,43 @@ function copyText(t){if(navigator.clipboard?.writeText)navigator.clipboard.write
 function show(id){document.getElementById(id).style.display="flex"}function hide(id){document.getElementById(id).style.display="none"}
 function openAdmin(){show("adminModal");adminTab="orders";adminLogin()}
 function adminLogin(){
- let c=cfg();
- if(!c.adminPassword){document.getElementById("adminBody").innerHTML=`<div class="notice">Première utilisation : créez un mot de passe administrateur. Ce mot de passe protège uniquement cet espace sur cet appareil ; ce n'est pas une sécurité serveur.</div><div class="field"><label>Créer un mot de passe</label><input id="newAdminPass" type="password" autocomplete="new-password"></div><button class="primary" onclick="createAdminPass()">Créer l'accès administrateur</button>`;return}
- document.getElementById("adminBody").innerHTML=`<div class="field"><label>Mot de passe administrateur</label><input id="adminPassTry" type="password" autocomplete="current-password"></div><button class="primary" onclick="checkAdmin()">Se connecter</button>`;
+  const o=document.getElementById("gsOut");if(o)o.hidden=true;
+  const B=document.getElementById("adminBody");
+  B.innerHTML='<div class="notice">Vérification de la session…</div>';
+  adminInit().then(ok=>{
+   if(ok){chargerCommandes(false,true).then(()=>adminDashboard());return}
+   B.innerHTML=`<h3 style="text-align:center;margin:0 0 4px">Espace administrateur</h3><p class="small" style="text-align:center;margin:0 0 14px">Connectez-vous avec votre e-mail et votre mot de passe.</p><div id="admMsg" class="notice" style="display:none"></div><div class="field"><label>E-mail</label><input id="admEmail" type="email" autocomplete="username" inputmode="email" placeholder="votre@email.com"></div><div class="field"><label>Mot de passe</label><input id="admPass" type="password" autocomplete="current-password"></div><button class="primary" id="admBtn" onclick="adminConnect()">Se connecter</button>`;
+   B.querySelectorAll("input").forEach(i=>i.addEventListener("keydown",e=>{if(e.key==="Enter")adminConnect()}));
+   const f=document.getElementById("admEmail");if(f)f.focus()})
 }
-function createAdminPass(){let p=document.getElementById("newAdminPass").value;if(p.length<8){alert("Choisissez au moins 8 caractères.");return}let c=cfg();c.adminPassword=p;put("gs_cfg",c);put("gs_draft",1);adminDashboard()}
-function checkAdmin(){if(document.getElementById("adminPassTry").value!==cfg().adminPassword){alert("Mot de passe incorrect.");return}adminDashboard()}
-function adminDashboard(){
- document.getElementById("adminBody").innerHTML=`<div class="notice">Les alertes navigateur dépendent des autorisations et de l'ouverture du site sur cet appareil.</div><button class="secondary" onclick="enableNotifications()">Activer les notifications</button><button class="primary" onclick="publier()">📢 Publier les articles et publicités</button><div class="tabs"><div class="grp"><b>Ventes</b><button class="tab ${adminTab==='orders'?'on':''}" onclick="adminTab='orders';adminDashboard()">Commandes (${orders().length})</button><button class="tab ${adminTab==='archive'?'on':''}" onclick="adminTab='archive';adminDashboard()">Archives (${get("gs_archives",[]).length})</button></div><div class="grp"><b>Boutique</b><button class="tab ${adminTab==='products'?'on':''}" onclick="adminTab='products';adminDashboard()">Produits (${products.length})</button><button class="tab ${adminTab==='poster'?'on':''}" onclick="adminTab='poster';adminDashboard()">🖼️ Affiche</button><button class="tab ${adminTab==='site'?'on':''}" onclick="adminTab='site';adminDashboard()">📝 Textes du site</button></div><div class="grp"><b>Clients et réglages</b><button class="tab ${adminTab==='clients'?'on':''}" onclick="adminTab='clients';adminDashboard()">👥 Clients</button><button class="tab ${adminTab==='settings'?'on':''}" onclick="adminTab='settings';adminDashboard()">Contact et paiement</button></div></div><div id="adminContent"></div>`;
+async function adminConnect(){
+  const email=document.getElementById("admEmail").value.trim().toLowerCase(),password=document.getElementById("admPass").value,m=document.getElementById("admMsg"),b=document.getElementById("admBtn");
+  const say=t=>{m.textContent=t;m.style.display="block"};
+  if(!email||!password){say("Saisissez votre e-mail et votre mot de passe.");return}
+  b.disabled=true;b.textContent="Connexion…";
+  const {error}=await sb.auth.signInWithPassword({email,password});
+  if(error){b.disabled=false;b.textContent="Se connecter";say(/trop|429|too many/i.test(error.message)?"Trop de tentatives, réessayez dans une minute.":"E-mail ou mot de passe incorrect.");return}
+  if(!await adminInit()){await sb.auth.signOut();b.disabled=false;b.textContent="Se connecter";say("Ce compte n’a pas les droits administrateur.");return}
+  await chargerCommandes(false,true);adminDashboard()
+}
+async function adminLogout(){await sb.auth.signOut();ADM=false;SRV.all=[];SRV.stamp="";SRV.init=false;pastille();adminTab="home";adminLogin()}
+function adminDashboard(){const _o=document.getElementById("gsOut");if(_o)_o.hidden=false;
+ document.getElementById("adminBody").innerHTML=`<div class="notice">Les alertes navigateur dépendent des autorisations et de l'ouverture du site sur cet appareil.</div><button class="secondary" onclick="enableNotifications()">Activer les notifications</button><button class="primary" onclick="publier()">📢 Publier les articles et publicités</button><div class="tabs"><div class="grp"><b>Ventes</b><button class="tab ${adminTab==='orders'?'on':''}" onclick="adminTab='orders';adminDashboard()">Commandes (${orders().length})</button><button class="tab ${adminTab==='archive'?'on':''}" onclick="adminTab='archive';adminDashboard()">Archives (${archives().length})</button></div><div class="grp"><b>Boutique</b><button class="tab ${adminTab==='products'?'on':''}" onclick="adminTab='products';adminDashboard()">Produits (${products.length})</button><button class="tab ${adminTab==='poster'?'on':''}" onclick="adminTab='poster';adminDashboard()">🖼️ Affiche</button><button class="tab ${adminTab==='site'?'on':''}" onclick="adminTab='site';adminDashboard()">📝 Textes du site</button></div><div class="grp"><b>Clients et réglages</b><button class="tab ${adminTab==='clients'?'on':''}" onclick="adminTab='clients';adminDashboard()">👥 Clients</button><button class="tab ${adminTab==='settings'?'on':''}" onclick="adminTab='settings';adminDashboard()">Contact et paiement</button></div></div><div id="adminContent"></div>`;
  if(adminTab==="orders")adminOrders();if(adminTab==="archive")adminArchives();if(adminTab==="products")adminProducts();if(adminTab==="settings")adminSettings();if(adminTab==="poster")adminPoster();if(adminTab==="site")adminSite();if(adminTab==="clients")adminClients();
 }
 function enableNotifications(){if(!("Notification" in window)){alert("Notifications non prises en charge par ce navigateur.");return}Notification.requestPermission().then(x=>alert(x==="granted"?"Notifications activées sur cet appareil.":"Autorisation non accordée."))}
 function adminOrders(){
  adminOrdersListe();
- document.getElementById("adminContent").insertAdjacentHTML("afterbegin",`<div class="adminCard" style="margin-bottom:14px"><h3>Réception des commandes</h3>${!CMD_URL||!CMD_KEY?'<p class="small">Pas encore activée : remplissez CMD_URL et CMD_KEY dans le fichier.</p>':`<div class="field"><label>Code de réception</label><input id="cmdCodeIn" type="password" value="${safe(localStorage.getItem("gs_code")||"")}"></div><button class="primary" onclick="cmdCode()">Connecter</button><p class="small" id="cmdMsg">${safe(cmdMsg)}</p>`}</div>`);
+ document.getElementById("adminContent").insertAdjacentHTML("afterbegin",`<div class="adminCard" style="margin-bottom:14px"><h3>Réception des commandes</h3><p class="small" id="cmdMsg">${safe(cmdMsg||"🟢 Connecté.")}</p><button class="secondary" onclick="chargerCommandes(false,true)">🔄 Actualiser maintenant</button></div>`);
 }
 function adminOrdersListe(){
  let os=orders().slice().reverse(),el=document.getElementById("adminContent");
  el.innerHTML=os.length?`<div style="overflow:auto"><table><thead><tr><th>Commande</th><th>Client</th><th>Articles / total</th><th>Paiement</th><th>État</th></tr></thead><tbody>${os.map(o=>`<tr><td><b>${safe(o.id)}</b><br>${safe(o.date)}</td><td>${safe(o.name)}<br>${safe(o.phone)}<br>${safe(o.address)}<br><a href="${lienCarte(o.address)}" target="_blank" rel="noopener">📍 Voir sur la carte</a></td><td>${o.items.map(i=>safe(i.name)+" × "+i.qty).join("<br>")}<br><b>${money(o.total)}</b></td><td>${safe(o.method)}</td><td><select onchange="setStatus('${safe(o.id)}',this.value)">${["Commande reçue","Paiement à vérifier","Paiement confirmé","Colis en préparation","Colis expédié","En cours de livraison","Livré","Annulée"].map(s=>`<option ${o.status===s?'selected':''}>${s}</option>`).join("")}</select>${["Livré","Annulée"].includes(o.status)?`<br><button class="danger" onclick="deleteOrder('${safe(o.id)}')">🗑️ Supprimer</button>`:""}</td></tr>`).join("")}</tbody></table></div><button class="secondary" style="margin-top:12px" onclick="archiveDelivered()">Archiver toutes les commandes livrées</button> <button class="danger" onclick="purgeOrders('Livré')">Supprimer les commandes livrées (${os.filter(o=>o.status==="Livré").length})</button> <button class="danger" onclick="purgeOrders('Annulée')">Supprimer les commandes annulées (${os.filter(o=>o.status==="Annulée").length})</button> <button class="secondary" onclick="exportOrders()">Exporter les commandes (CSV)</button>`:'<div class="empty">Aucune commande pour le moment.</div>';
 }
-function setStatus(id,status){let os=orders();let o=os.find(x=>x.id===id);if(o){o.status=status;if(["Colis expédié","En cours de livraison","Livré"].includes(status)&&!o.tracking)o.tracking="GAB-"+String(o.id).replace(/\\D/g,"");put("gs_orders",os);adminDashboard()}}
-function archiveDelivered(){let os=orders(),done=os.filter(o=>o.status==="Livré"),keep=os.filter(o=>o.status!=="Livré");if(!done.length){alert("Aucune commande livrée à archiver.");return}if(!confirm("Archiver "+done.length+" commande(s) livrée(s) ?"))return;put("gs_archives",get("gs_archives",[]).concat(done.map(o=>({...o,archivedAt:new Date().toLocaleString("fr-FR")}))));put("gs_orders",keep);adminDashboard()}
-function adminArchives(){let ar=get("gs_archives",[]),el=document.getElementById("adminContent");el.innerHTML=ar.length?`<p class="small">Les archives restent consultables séparément des commandes actives.</p><div style="overflow:auto"><table><thead><tr><th>Commande</th><th>Client</th><th>Montant</th><th>Statut</th><th>Actions</th></tr></thead><tbody>${ar.slice().reverse().map(o=>`<tr><td><b>${safe(o.id)}</b><br>${safe(o.date)}</td><td>${safe(o.name)}<br>${safe(o.phone)}</td><td>${money(o.total)}</td><td>${safe(o.status)}</td><td><button class="secondary" onclick="restoreOrder('${safe(o.id)}')">Restaurer</button> <button class="danger" onclick="deleteArchived('${safe(o.id)}')">Supprimer</button></td></tr>`).join("")}</tbody></table></div><button class="secondary" style="margin-top:12px" onclick="exportArchives()">Exporter les archives (CSV)</button> <button class="danger" onclick="purgeArchives()">Supprimer toutes les archives</button>`:'<div class="empty">Aucune archive pour le moment.</div>'}
-function restoreOrder(id){let ar=get("gs_archives",[]),o=ar.find(x=>x.id===id);if(!o)return;put("gs_archives",ar.filter(x=>x.id!==id));let os=orders();os.push(o);put("gs_orders",os);adminDashboard()}
+async function setStatus(id,status){const o=SRV.all.find(x=>x.id===id);if(!o)return;const patch={status};if(["Colis expédié","En cours de livraison","Livré"].includes(status)&&!o.tracking)patch.tracking="GAB-"+String(o.id).replace(/^GS-/,"");if(await patchOrders([id],patch))gsToast("✅ État enregistré");rafraichirAdmin()}
+async function archiveDelivered(){const done=orders().filter(o=>o.status==="Livré");if(!done.length){alert("Aucune commande livrée à archiver.");return}if(!confirm("Archiver "+done.length+" commande(s) livrée(s) ?"))return;await patchOrders(done.map(o=>o.id),{archived:true});rafraichirAdmin()}
+function adminArchives(){let ar=archives(),el=document.getElementById("adminContent");el.innerHTML=ar.length?`<p class="small">Les archives restent consultables séparément des commandes actives.</p><div style="overflow:auto"><table><thead><tr><th>Commande</th><th>Client</th><th>Montant</th><th>Statut</th><th>Actions</th></tr></thead><tbody>${ar.slice().reverse().map(o=>`<tr><td><b>${safe(o.id)}</b><br>${safe(o.date)}</td><td>${safe(o.name)}<br>${safe(o.phone)}</td><td>${money(o.total)}</td><td>${safe(o.status)}</td><td><button class="secondary" onclick="restoreOrder('${safe(o.id)}')">Restaurer</button> <button class="danger" onclick="deleteArchived('${safe(o.id)}')">Supprimer</button></td></tr>`).join("")}</tbody></table></div><button class="secondary" style="margin-top:12px" onclick="exportArchives()">Exporter les archives (CSV)</button> <button class="danger" onclick="purgeArchives()">Supprimer toutes les archives</button>`:'<div class="empty">Aucune archive pour le moment.</div>'}
+async function restoreOrder(id){await patchOrders([id],{archived:false});rafraichirAdmin()}
 function gsToast(m){document.querySelector(".gsToast")?.remove();const t=document.createElement("div");t.className="gsToast";t.setAttribute("role","status");t.style.zIndex="2147483000";t.textContent=m;document.body.appendChild(t);setTimeout(()=>t.remove(),2500)}
 function gsConfirm(msg,oui){
  document.getElementById("gsConfirm")?.remove();
@@ -567,23 +616,27 @@ function deleteOrder(id){
  const o=orders().find(x=>String(x.id)===String(id));
  if(!o||!["Livré","Annulée"].includes(o.status))return;
  gsConfirm("Supprimer définitivement la commande "+o.id+" ("+o.status+") ?",()=>{
-  put("gs_orders",orders().filter(x=>String(x.id)!==String(id)));
-  adminDashboard();gsToast("Commande supprimée.");
+   removeOrders([o.id]).then(ok=>{if(ok){rafraichirAdmin();gsToast("Commande supprimée.")}});
+
  });
 }
 function purgeOrders(st){
  const n=orders().filter(o=>o.status===st).length;
  if(!n){gsToast("Aucune commande « "+st+" » à supprimer.");return}
  gsConfirm("Supprimer définitivement "+n+" commande(s) « "+st+" » ?",()=>{
-  put("gs_orders",orders().filter(o=>o.status!==st));
-  adminDashboard();gsToast(n+" commande(s) supprimée(s).");
+   removeOrders(orders().filter(o=>o.status===st).map(o=>o.id)).then(ok=>{if(ok){rafraichirAdmin();gsToast(n+" commande(s) supprimée(s).")}});
+
  });
 }
-function purgeArchives(){let n=get("gs_archives",[]).length;if(!n)return;if(!confirm("Supprimer définitivement les "+n+" commande(s) archivée(s) ? Action irréversible."))return;put("gs_archives",[]);adminDashboard()}
+function purgeArchives(){const ids=archives().map(o=>o.id);if(!ids.length)return;if(!confirm("Supprimer définitivement les "+ids.length+" commande(s) archivée(s) ? Action irréversible."))return;removeOrders(ids).then(rafraichirAdmin)}
 function clearProducts(){if(!products.length)return;if(!confirm("Supprimer définitivement TOUS les produits ("+products.length+") ?"))return;products=[];cart={};put("gs_products",products);put("gs_draft",1);adminDashboard();render()}
-function deleteArchived(id){if(!confirm("Supprimer définitivement cette archive ? Cette action est irréversible."))return;put("gs_archives",get("gs_archives",[]).filter(x=>x.id!==id));adminDashboard()}
-function exportArchives(){let ar=get("gs_archives",[]),rows=[["Commande","Date","Nom","Téléphone","Adresse","Paiement","Total FCFA","Statut"],...ar.map(o=>[o.id,o.date,o.name,o.phone,o.address,o.method,o.total,o.status])],csv=rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(";")).join("\\r\\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\\ufeff"+csv],{type:"text/csv;charset=utf-8"}));a.download="archives-gabao-shop.csv";a.click();URL.revokeObjectURL(a.href)}
-function trackOrder(){let id=document.getElementById("trackInput").value.trim().toUpperCase(),o=[...orders(),...get("gs_archives",[])].find(x=>String(x.id).toUpperCase()===id||String(x.tracking||"").toUpperCase()===id),el=document.getElementById("trackResult");if(!id){el.innerHTML='<p class="notice">Saisissez votre numéro de commande ou de suivi.</p>';return}if(!o){el.innerHTML='<p class="notice">Aucun colis trouvé. Vérifiez votre numéro.</p>';return}let steps=["Commande reçue","Paiement à vérifier","Paiement confirmé","Colis en préparation","Colis expédié","En cours de livraison","Livré"],idx=steps.indexOf(o.status);el.innerHTML=`<div class="success" style="margin-top:12px"><b>Commande ${safe(o.id)}</b><br>État actuel : <b>${safe(o.status)}</b><br>Numéro de suivi : <b>${safe(o.tracking||"En attente d'expédition")}</b></div><ol>${steps.map((x,i)=>`<li style="padding:4px;color:${i<=idx?"#087f5b":"#9aa59e"}">${safe(x)} ${i===idx?"— étape actuelle":""}</li>`).join("")}</ol>`}
+function deleteArchived(id){if(!confirm("Supprimer définitivement cette archive ? Cette action est irréversible."))return;removeOrders([id]).then(rafraichirAdmin)}
+function exportArchives(){let ar=archives(),rows=[["Commande","Date","Nom","Téléphone","Adresse","Paiement","Total FCFA","Statut"],...ar.map(o=>[o.id,o.date,o.name,o.phone,o.address,o.method,o.total,o.status])],csv=rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(";")).join("\r\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}));a.download="archives-gabao-shop.csv";a.click();URL.revokeObjectURL(a.href)}
+async function trackOrder(){let id=document.getElementById("trackInput").value.trim().toUpperCase(),el=document.getElementById("trackResult");if(!id){el.innerHTML='<p class="notice">Saisissez votre numéro de commande ou de suivi.</p>';return}
+el.innerHTML='<p class="notice">Recherche en cours…</p>';let o=null;
+try{const r=await fetch("/api/track?q="+encodeURIComponent(id));if(r.ok)o=await r.json()}catch(e){el.innerHTML='<p class="notice">Connexion impossible. Réessayez dans un instant.</p>';return}
+if(!o){const att=get("gs_envoi",[]).some(x=>String(x.id).toUpperCase()===id);el.innerHTML=att?'<p class="notice">Cette commande est en cours d’envoi à la boutique. Gardez cette page ouverte.</p>':'<p class="notice">Aucun colis trouvé. Vérifiez votre numéro.</p>';return}
+let steps=["Commande reçue","Paiement à vérifier","Paiement confirmé","Colis en préparation","Colis expédié","En cours de livraison","Livré"],idx=steps.indexOf(o.status);el.innerHTML=`<div class="success" style="margin-top:12px"><b>Commande ${safe(o.id)}</b><br>État actuel : <b>${safe(o.status)}</b><br>Numéro de suivi : <b>${safe(o.tracking||"En attente d'expédition")}</b></div><ol>${steps.map((x,i)=>`<li style="padding:4px;color:${i<=idx?"#087f5b":"#9aa59e"}">${safe(x)} ${i===idx?"— étape actuelle":""}</li>`).join("")}</ol>`}
 function exportOrders(){
  let rows=[["Commande","Date","Nom","Téléphone","Adresse","Paiement","Articles","Total FCFA","Statut"],...orders().map(o=>[o.id,o.date,o.name,o.phone,o.address,o.method,o.items.map(i=>i.name+" x"+i.qty).join("; "),o.total,o.status])];
  let csv=rows.map(r=>r.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(";")).join("\r\n"),a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"}));a.download="commandes-gabao-shop.csv";a.click();URL.revokeObjectURL(a.href);
@@ -608,7 +661,7 @@ function adminSettings(){
  let c=cfg();document.getElementById("adminContent").innerHTML=`<div class="adminGrid"><div class="adminCard"><h3>Contact de la boutique</h3><div class="field"><label>Téléphone / WhatsApp</label><input id="phone" value="${safe(c.phone||"")}"></div><div class="field"><label>E-mail</label><input id="email" value="${safe(c.email||"")}"></div><div class="field"><label>Adresse</label><input id="address" value="${safe(c.address||"")}"></div></div><div class="adminCard"><h3>Airtel Money</h3><div class="field"><label>Numéro d’envoi USSD (Airtel Money)</label><input id="airtelUssd" inputmode="numeric" value="${safe(c.airtelUssd||"062098889")}" placeholder="062098889"></div><p class="small">Code envoyé au client : *150*2*1*<b>NUMÉRO</b>*MONTANT#</p><div class="field"><label>Instructions de paiement / USSD</label><textarea id="airtelInstructions" rows="3" placeholder="Instructions communiquées au client">${safe(c.airtelInstructions||"")}</textarea></div></div><div class="adminCard"><h3>Moov Money</h3><div class="field"><label>Numéro d’envoi USSD (Moov Money)</label><input id="moovUssd" inputmode="numeric" value="${safe(c.moovUssd||"062098889")}" placeholder="062098889"></div><p class="small">Code envoyé au client : *555*2*<b>NUMÉRO</b>*MONTANT#</p><div class="field"><label>Instructions de paiement / USSD</label><textarea id="moovInstructions" rows="3" placeholder="Instructions communiquées au client">${safe(c.moovInstructions||"")}</textarea></div></div></div><div class="field"><label>Frais de livraison (FCFA) — laissez vide pour une livraison gratuite</label><input id="shipping" type="number" min="0" placeholder="Vide = livraison gratuite" value="${ship()>0?ship():''}"></div><div class="notice">Ces paramètres affichent des instructions au client ; ils ne débitent pas son compte et ne vérifient pas automatiquement le paiement. Pour l'encaissement en ligne, demandez l'accès marchand et l'API officielle au fournisseur de paiement.</div><button class="primary" onclick="saveSettings()">Enregistrer les paramètres</button><hr style="border:0;border-top:1px solid var(--line);margin:20px 0"><div class="field"><label>Changer le mot de passe administrateur</label><input id="passChange" type="password" minlength="8" placeholder="8 caractères minimum"></div><button class="secondary" onclick="changePassword()">Mettre à jour le mot de passe</button>`;
 }
 function saveSettings(){let c=cfg();["phone","email","address","airtelUssd","airtelInstructions","moovUssd","moovInstructions"].forEach(k=>c[k]=document.getElementById(k).value.trim());c.airtelUssd=c.airtelUssd.replace(/\D/g,"");c.moovUssd=c.moovUssd.replace(/\D/g,"");delete c.airtel;delete c.moov;let sv=document.getElementById("shipping").value.trim();c.shipping=sv===""?"":Math.max(0,Number(sv)||0);gsProcess(()=>{put("gs_cfg",c);put("gs_draft",1)},"Enregistré")}
-function changePassword(){let p=document.getElementById("passChange").value;if(p.length<8){alert("Le mot de passe doit contenir au moins 8 caractères.");return}let c=cfg();c.adminPassword=p;put("gs_cfg",c);alert("Mot de passe mis à jour.");}
+async function changePassword(){let p=document.getElementById("passChange").value;if(p.length<8){alert("Le mot de passe doit contenir au moins 8 caractères.");return}const {error}=await sb.rpc("set_password",{password:p});if(error){alert("Échec : "+error.message);return}document.getElementById("passChange").value="";alert("Mot de passe mis à jour. Utilisez-le à votre prochaine connexion.")}
 document.getElementById("q").addEventListener("input",render);document.getElementById("year").textContent=new Date().getFullYear();render();
 function go(i){document.getElementById(i).scrollIntoView({behavior:"smooth"})}
 function pick(c){document.getElementById("q").value="";const n=c==="Tout"?"catalogue":c==="Promotions"?"promotions":c==="Nouveautés"?"nouveautes":"c/"+encodeURIComponent(c);if(location.hash==="#"+n)route();else location.hash=n}
@@ -835,7 +888,7 @@ function add(id){cart[id]=(cart[id]||0)+1;render();document.querySelector(".gsTo
 function gsZoom(s){const d=document.createElement("div"),i=new Image();d.className="fp-zoom";i.src=s;d.appendChild(i);d.onclick=()=>d.remove();document.body.appendChild(d)}
 document.getElementById("products").addEventListener("click",e=>{if(e.target.closest("button,a"))return;const l=e.target.closest(".product")?.querySelector(".pname");if(l)location.hash=l.getAttribute("href")});
 (()=>{const dash=adminDashboard,prod=adminProducts;
-adminDashboard=function(){dash();const os=orders().concat(get("gs_archives",[])),ok=os.filter(o=>o.status!=="Annulée"),
+adminDashboard=function(){dash();const os=SRV.all.slice(),ok=os.filter(o=>o.status!=="Annulée"),
 k=[["💰",money(ok.reduce((s,o)=>s+(Number(o.total)||0),0)),"Total des commandes"],["🧾",os.length,"Commandes reçues"],["⏳",ok.filter(o=>o.status!=="Livré").length,"En cours"],["📦",products.length,"Produits en ligne"]];
 k[3][2]="Produits";
 const d=document.createElement("div");d.id="gsStats";d.innerHTML=k.map((x,i)=>`<div class="kpi k${i+1}"><i>${x[0]}</i><b>${x[1]}</b><span>${x[2]}</span></div>`).join("");
@@ -866,7 +919,7 @@ ab.hidden=adminTab==="home";
 const g=document.querySelector("#adminBody .grp");
 g.insertAdjacentHTML("afterbegin",`<button class="tab ${adminTab==="home"?"on":""}" onclick="adminTab='home';adminDashboard()">Tableau de bord</button>`);
 if(adminTab!=="home"){document.getElementById("gsStats")?.remove();return}
-const P=[["orders","🧾","Commandes","Suivre et traiter"],["archive","🗂️","Archives","Commandes classées"],["products","📦","Produits","Ajouter, modifier"],["poster","🖼️","Affiches","Publicités"],["site","📝","Textes du site","Slogan, pages"],["clients","👥","Clients","Comptes et e-mails"],["settings","⚙️","Contact et paiement","Numéros, livraison"]];
+const P=[["orders","🧾","Commandes",(()=>{const n=orders().filter(o=>o.status==="Commande reçue").length;return n?"🔴 "+n+" nouvelle(s)":"Suivre et traiter"})()],["archive","🗂️","Archives","Commandes classées"],["products","📦","Produits","Ajouter, modifier"],["poster","🖼️","Affiches","Publicités"],["site","📝","Textes du site","Slogan, pages"],["clients","👥","Clients","Comptes et e-mails"],["settings","⚙️","Contact et paiement","Numéros, livraison"]];
 document.getElementById("adminContent").innerHTML=`<div class="gsPages">${P.map(x=>`<button class="gsPage" onclick="adminTab='${x[0]}';adminDashboard()"><i>${x[1]}</i><span><b>${x[2]}</b><small>${x[3]}</small></span></button>`).join("")}</div>`};
 })();
 </script>
@@ -1293,4 +1346,9 @@ window.add=id=>gsProcess(()=>ajout(id),"","Ajout au panier…");
 route()})();
 </script>
 <script>(()=>{const p=new URLSearchParams(location.search),u=p.get("userId"),k=p.get("secret");if(!u||!k)return;history.replaceState(null,"",location.pathname+location.hash);fetch("/api/auth/verify",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({userId:u,secret:k})}).then(r=>{alert(r.ok?"✅ E-mail vérifié. Vous pouvez maintenant vous connecter.":"Lien invalide ou expiré.");location.hash="compte"})})()</script>
+<style>
+.nb .adm{position:relative}
+.nb .adm[data-n]::after{content:attr(data-n);position:absolute;top:-5px;right:-5px;min-width:19px;height:19px;padding:0 5px;box-sizing:border-box;border-radius:99px;background:#e03131;color:#fff;font:800 11px/19px system-ui,sans-serif;text-align:center;border:2px solid #087a2e}
+</style>
+<script>if(localStorage.getItem("gs_sess"))adminInit().then(ok=>{if(ok)chargerCommandes(true,true)});</script>
 </body></html>
