@@ -1,5 +1,6 @@
 // Création automatique (et idempotente) de la base, des collections, du bucket et du compte admin.
-const { Query, ID, Permission, Role } = require("node-appwrite");
+const { Query, Permission, Role } = require("node-appwrite");
+const ADMIN_ID = "6b24f9fb002a93d0d374"; // ID Auth du compte admin
 module.exports = async ({ db, st, users }, DB, BK, CO, CP) => {
   const ok = async f => { try { return await f(); } catch (e) { if (e.code !== 409) console.warn("setup :", e.message); } };
   await ok(() => db.create(DB, "GABAO SHOP"));
@@ -13,7 +14,8 @@ module.exports = async ({ db, st, users }, DB, BK, CO, CP) => {
   const em = process.env.ADMIN_EMAIL, pw = process.env.ADMIN_PASSWORD;
   if (em && pw) {
     let u = (await users.list([Query.equal("email", [em])])).users[0];
-    if (!u) u = await users.create(ID.unique(), em, undefined, pw, "Admin");
+    if (!u) u = await users.get(ADMIN_ID).catch(() => null);
+    if (!u) u = await users.create(ADMIN_ID, em, undefined, pw, "Admin");
     else if (process.env.ADMIN_FORCE_RESET === "1") await users.updatePassword(u.$id, pw);
     await users.updateLabels(u.$id, ["admin"]);
     await users.updateEmailVerification(u.$id, true);
